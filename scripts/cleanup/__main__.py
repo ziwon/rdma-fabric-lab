@@ -29,7 +29,7 @@ from ibsim import guest as track_b
 from ns3 import guest as track_c
 from run.inventory import ssh_argv
 from run.k8s import KUBECTL, RUN_LABEL, group_hosts
-from run.remote import CommandLog, Done, Remote, guest_run_dir
+from run.remote import CommandLog, Done, ProcessError, Remote, guest_run_dir
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -66,14 +66,22 @@ def clean_guest_processes(remote: Remote) -> Outcome:
     if reach.rc != 0:
         out.left.append(f"unreachable over SSH (rc {reach.rc}): {reach.stderr.strip()}")
         return out
-    had_dir = remote.sh(f"test -d {remote.dir}").rc == 0
-    stopped = remote.kill_run()
-    remote.remove_dir()
-    out.lines += [f"stopped {pid} {cmd}" for pid, cmd in stopped]
-    out.lines.append(f"{len(stopped)} processes stopped, {remote.dir} {'removed' if had_dir else 'was absent'}")
-    out.left += [f"process {pid} {cmd}" for pid, cmd in remote.run_processes()]
-    if remote.sh(f"test -d {remote.dir}").rc == 0:
+    try:
+        stopped = remote.kill_run()
+        out.lines += [f"stopped {pid} {cmd}" for pid, cmd in stopped]
+        out.left += [f"process {pid} {cmd}" for pid, cmd in remote.run_processes()]
+    except ProcessError as exc:
+        out.left.append(str(exc))
+    removed = remote.remove_dir()
+    if removed.rc != 0:
+        out.left.append(f"removing {remote.dir} exited {removed.rc}: {removed.stderr.strip()}")
+    check = remote.sh(f"test -d {remote.dir}")
+    if check.rc == 0:
         out.left.append(f"{remote.dir} still present")
+    elif check.rc != 1 or check.stderr.strip():
+        out.left.append(f"checking {remote.dir} exited {check.rc}: {check.stderr.strip()}")
+    else:
+        out.lines.append(f"{remote.dir} absent")
     return out
 
 
@@ -95,24 +103,40 @@ def clean_track_guest(module, host: Host, run_id: str, log: CommandLog) -> Outco
 def clean_cluster(sh: Sh, where: str, run_id: str) -> Outcome:
     """Deletes the namespaces labeled with the run, then any pod labeled with it in another namespace."""
     out = Outcome(f"{where} cluster")
-    if sh("sudo test -f /etc/kubernetes/admin.conf", 30).rc != 0:
-        out.lines.append("no cluster, no namespace to remove")
+    admin = sh("sudo test -f /etc/kubernetes/admin.conf", 30)
+    if admin.rc != 0:
+        if admin.rc == 1 and not admin.stderr.strip():
+            out.lines.append("no cluster, no namespace to remove")
+        else:
+            out.left.append(f"checking admin.conf exited {admin.rc}: {admin.stderr.strip()}")
         return out
+
+    def kubectl(args: str, timeout: int = 60) -> list[str] | None:
+        done = sh(f"{KUBECTL} {args}", timeout)
+        if done.rc != 0:
+            out.left.append(f"kubectl {args} exited {done.rc}: {done.stderr.strip()}")
+            return None
+        return done.stdout.split()
+
     selector = f"{RUN_LABEL}={run_id}"
-    namespaces = sh(f"{KUBECTL} get namespace -l {selector} -o name", 60).stdout.split()
-    for ns in namespaces:
+    get_namespaces = f"get namespace -l {selector} -o name"
+    get_pods = f"get pods -A -l {selector} -o name"
+    namespaces = kubectl(get_namespaces)
+    for ns in namespaces or []:
         name = ns.split("/", 1)[1]
-        held = sh(f"{KUBECTL} -n {name} get pods,network-attachment-definitions -o name", 60)
-        out.lines.append(f"{ns} holds: {' '.join(held.stdout.split()) or 'nothing'}")
+        held = kubectl(f"-n {name} get pods,network-attachment-definitions -o name")
+        if held is not None:
+            out.lines.append(f"{ns} holds: {' '.join(held) or 'nothing'}")
     if namespaces:
-        sh(f"{KUBECTL} delete namespace -l {selector} --ignore-not-found --wait --timeout=180s", 240)
-    pods = sh(f"{KUBECTL} get pods -A -l {selector} -o name", 60).stdout.split()
+        kubectl(f"delete namespace -l {selector} --ignore-not-found --wait --timeout=180s", 240)
+    pods = kubectl(get_pods)
     if pods:
-        sh(f"{KUBECTL} delete pods -A -l {selector} --ignore-not-found --wait --timeout=120s", 180)
+        kubectl(f"delete pods -A -l {selector} --ignore-not-found --wait --timeout=120s", 180)
         out.lines.append(f"pods labeled {selector} outside its namespaces: {' '.join(pods)}")
-    out.lines.append(f"namespaces labeled {selector}: {', '.join(namespaces) or 'none'}")
-    out.left += sh(f"{KUBECTL} get namespace -l {selector} -o name", 60).stdout.split()
-    out.left += sh(f"{KUBECTL} get pods -A -l {selector} -o name", 60).stdout.split()
+    if namespaces is not None:
+        out.lines.append(f"namespaces labeled {selector}: {', '.join(namespaces) or 'none'}")
+    out.left += kubectl(get_namespaces) or []
+    out.left += kubectl(get_pods) or []
     return out
 
 
@@ -193,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{outcome.where}: LEFT {line}", file=sys.stderr)
     left = sum(len(o.left) for o in outcomes)
     print(f"cleanup of run {args.run_id}: {len(outcomes)} places checked, "
-          f"{'nothing of the run is left' if not left else f'{left} things left'}")
+          f"{'nothing of the run is left' if not left else f'{left} leftovers or cleanup errors'}")
     return 1 if left else 0
 
 

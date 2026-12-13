@@ -117,6 +117,8 @@ make track-b-breaks                                # every scenario must fail wi
 make lab-down LAB_PROFILE=ibsim
 ```
 
+`make track-b-breaks` checks each finalized `missing-link` manifest for evidence that both `topology-discovered` and `port-states` failed their assertions. Runner errors, failed commands and unsuccessful environment or cleanup checks fail the target.
+
 ### Track C
 
 ```bash
@@ -190,6 +192,8 @@ The status comes from the checks alone: failed, then blocked, then not_run, then
 
 `make report` answers whether the MVP holds on the results of this machine. For each scenario it shows the latest finished run that is not a deliberate break, grouped by result kind, with required and optional scenarios counted apart. Each row also counts the older runs, the break runs and the unfinished runs it left out. The last lines give `required (MVP): <n> of <m> scenarios passed` and the optional count. `make report STRICT=1` exits 1 unless every required scenario passed, and both forms exit 4 when a run directory is invalid. `make report RUN=<run-id>` narrows it to one run.
 
+When you specify `RUN=<run-id>`, both `validate` and `report` require a manifest for that run. A missing run or an empty run directory makes the `rfl` command exit 4, even without `--strict`.
+
 ## 8. Cleanup
 
 A runner that ends normally, or on SIGINT or SIGTERM, removes what it started. A runner that dies on SIGKILL, a lost SSH session or a host crash leaves its resources. `make cleanup RUN=<run-id>` removes them, on the guests of `LAB_PROFILE` and on this host.
@@ -207,7 +211,7 @@ LAB_PROFILE=ibsim LAB_DIR=<dir> make cleanup RUN=<run-id>    # Track B
 LAB_PROFILE=ns3 LAB_DIR=<dir> make cleanup RUN=<run-id>      # Track C
 ```
 
-It runs no `kubeadm reset`, changes no network definition, and removes no container, namespace or process that does not carry the run id. It exits 1 and prints `LEFT` for anything that remains, including a guest it cannot reach. `tests/integration/qemu-lab/cleanup-check.sh a|b|c` proves this on a profile that is up: it kills a bystander run and target runs with SIGKILL, cleans the targets, and compares the rest of the profile with a snapshot from before.
+It runs no `kubeadm reset`, changes no network definition, and removes no container, namespace or process that does not carry the run id. The cleanup command exits 1 and prints `LEFT` for remaining resources or failed checks, including SSH and Kubernetes API errors. Restore access and repeat cleanup with the same run id. `tests/integration/qemu-lab/cleanup-check.sh a|b|c` tests this on a running profile by killing a bystander run and target runs with SIGKILL, cleaning the targets, and comparing the rest of the profile with a snapshot from before.
 
 ## 9. Recovery
 

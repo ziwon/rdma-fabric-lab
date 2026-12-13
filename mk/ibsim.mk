@@ -33,11 +33,5 @@ track-b: track-b-guest track-b-image ## Run every Track B scenario inside the Tr
 	echo "make track-b: run $$run, failed:$${failed:- none}"; \
 	test -z "$$failed"
 
-track-b-breaks: track-b-guest track-b-image ## Run every Track B scenario without its break link. Fails unless every run ends failed
-	@run=$${RUN:-$$(date -u +%Y%m%dT%H%M%SZ)}; passed=""; \
-	for scenario in $(TRACK_B_SCENARIOS); do \
-	  rc=0; $(TRACK_B_PY) run --scenario $$scenario $(TRACK_B_INVENTORIES) --run-id $$run --break || rc=$$?; \
-	  test "$$rc" -eq 1 || passed="$$passed $$scenario(exit $$rc)"; \
-	done; \
-	echo "make track-b-breaks: run $$run, runs that did not end failed:$${passed:- none}"; \
-	test -z "$$passed"
+track-b-breaks: track-b-guest track-b-image ## Every missing link must fail the topology and port-state assertions
+	$(TRACK_B_PY) breaks $(TRACK_B_INVENTORIES) $(if $(RUN),--run-id $(RUN))

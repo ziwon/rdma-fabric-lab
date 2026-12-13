@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import rfl
-from .remote import CommandLog
+from .remote import CommandLog, ProcessError
 
 
 @dataclass
@@ -79,15 +79,21 @@ class RunBase:
 
 
 def check_leftovers(run: RunBase) -> Outcome:
-    lines, totals, remaining_all = [], [], []
+    lines, totals, remaining_all, errors = [], [], [], []
     for name, remote in run.remote.items():
-        killed = remote.kill_run()
-        remaining = remote.run_processes()
+        try:
+            killed = remote.kill_run()
+            remaining = remote.run_processes()
+        except ProcessError as exc:
+            errors.append(f"{name}: {exc}")
+            continue
         lines += [f"{name} stopped {pid} {cmd}" for pid, cmd in killed]
         lines += [f"{name} remains {pid} {cmd}" for pid, cmd in remaining]
         totals.append(f"{name}: {len(killed)} stopped by the runner, {len(remaining)} remaining")
         remaining_all += [f"{name} {pid}" for pid, _ in remaining]
-    evidence = [run.raw("no-process-left/processes.txt", "\n".join(lines + totals) + "\n")]
+    evidence = [run.raw("no-process-left/processes.txt", "\n".join(lines + totals + errors) + "\n")]
+    if errors:
+        return failed("command-failed", evidence, "; ".join(errors))
     if remaining_all:
         return failed("assertion-failed", evidence, f"still running: {', '.join(remaining_all)}")
     return passed(evidence, "; ".join(totals))

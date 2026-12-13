@@ -369,27 +369,36 @@ def check_test_pods(run: Run) -> Outcome:
 
 
 def fetch_until(run: Run, check_id: str, url: str, want_ok: bool, deadline_s: float,
-                max_attempts: int | None = None) -> tuple[bool, list[str], str]:
-    """Repeat the client request until it succeeds (want_ok) or fails twice in a row, within deadline_s and max_attempts."""
-    evidence, attempts, misses = [], 0, 0
+                max_attempts: int | None = None) -> Outcome:
+    """Wait for the expected server response or two consecutive in-pod wget timeouts."""
+    evidence, attempts, timeouts = [], 0, 0
     deadline = time.monotonic() + deadline_s
     while True:
         attempts += 1
         done = run.client_get(url)
         evidence.append(save(run, f"{check_id}/attempt-{attempts}.txt", done, f"wget -T {run.config['request_timeout_s']} {url}"))
         ok = done.rc == 0 and done.stdout.strip() == SERVER
-        misses = 0 if ok else misses + 1
-        if (want_ok and ok) or (not want_ok and misses >= 2):
-            return True, evidence, f"after {attempts} attempts, last exit {done.rc} {(done.stdout or done.stderr).strip()[:80]!r}"
+        detail = f"after {attempts} attempts, last exit {done.rc} {(done.stdout or done.stderr).strip()[:80]!r}"
+        if want_ok and ok:
+            return passed(evidence, f"{url} returned {SERVER!r} {detail}")
+        if not want_ok:
+            # SSH, kubectl exec and DNS can all fail before wget reaches the Service.
+            timed_out = done.rc == 1 and not done.stdout.strip() and "wget: download timed out" in done.stderr.splitlines()
+            if not (ok or timed_out):
+                return failed("command-failed" if done.rc else "assertion-failed", evidence,
+                              f"unexpected result for {url} {detail}", done.rc)
+            timeouts = timeouts + 1 if timed_out else 0
+            if timeouts == 2:
+                return passed(evidence, f"the request was blocked {detail}")
         if time.monotonic() >= deadline or attempts == max_attempts:
-            return False, evidence, f"not after {attempts} attempts, last exit {done.rc} " \
-                                    f"{(done.stdout or done.stderr).strip()[:80]!r}"
+            if want_ok:
+                return failed("timeout", evidence, f"{url} did not return {SERVER!r} {detail}")
+            return failed("assertion-failed", evidence, f"no consecutive wget timeouts {detail}")
         time.sleep(1)
 
 
 def check_fetch(run: Run, check_id: str, url: str) -> Outcome:
-    ok, evidence, detail = fetch_until(run, check_id, url, True, run.config["policy_timeout_s"], run.config["request_attempts"])
-    return passed(evidence, f"{url} returned {SERVER!r} {detail}") if ok else failed("timeout", evidence, f"{url} {detail}")
+    return fetch_until(run, check_id, url, True, run.config["policy_timeout_s"], run.config["request_attempts"])
 
 
 def check_dns(run: Run) -> Outcome:
@@ -413,10 +422,9 @@ def check_policy(run: Run, check_id: str, policy: dict, want_ok: bool) -> Outcom
                 run.raw(f"{check_id}/policy.json", json.dumps(policy, indent=2) + "\n")]
     if applied.rc != 0:
         return failed("command-failed", evidence, f"kubectl apply exited {applied.rc}", applied.rc)
-    ok, attempts, detail = fetch_until(run, check_id, run.service_url(), want_ok, run.config["policy_timeout_s"])
-    verb = "succeeded" if want_ok else "was blocked"
-    return passed(evidence + attempts, f"the request {verb} {detail}") if ok else \
-        failed("assertion-failed", evidence + attempts, f"the request never {verb.replace('was ', 'got ')} {detail}")
+    result = fetch_until(run, check_id, run.service_url(), want_ok, run.config["policy_timeout_s"])
+    result.evidence = evidence + result.evidence
+    return result
 
 
 def precondition(needs: str) -> Outcome:

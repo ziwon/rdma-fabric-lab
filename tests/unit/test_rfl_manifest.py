@@ -191,6 +191,33 @@ def scenario_line(text: str, scenario: str) -> str:
     return next(line for line in text.splitlines() if f"/{scenario} " in line)
 
 
+@pytest.mark.parametrize("command", [["validate"], ["report"], ["report", "--strict"]])
+def test_explicit_run_id_needs_its_own_manifest(tmp_path, capsys, command):
+    other = "20260102T000000Z"
+    init_run(tmp_path, SPEC, other, capsys)
+    args = [*command, "--results-root", str(tmp_path), "--run-id", RUN_ID]
+    assert main(args) == 4
+    assert RUN_ID in capsys.readouterr().err
+    (tmp_path / RUN_ID).mkdir()
+    assert main(args) == 4
+    run_dir = init_run(tmp_path, SPEC, RUN_ID, capsys)
+    complete_passed_run(run_dir)
+    assert main(["run-finalize", str(run_dir)]) == 0
+    assert main(args) == 0
+
+
+def test_empty_results_without_a_run_filter_still_report_unrun_specs(tmp_path, capsys):
+    assert main(["validate", "--results-root", str(tmp_path)]) == 0
+    code, text = report(tmp_path, [SPEC], capsys, "--strict")
+    assert code == 1 and "never ran" in scenario_line(text, "unit-fixture")
+
+
+def test_invalid_filter_cannot_select_another_run_or_be_ignored(run_dir, tmp_path):
+    for command in ("validate", "report"):
+        assert main([command, "--results-root", str(tmp_path), "--run-id", "."]) == 4
+    assert main(["validate", str(run_dir), "--run-id", "20260102T000000Z"]) == 4
+
+
 def test_report_counts_the_latest_finished_run_that_is_not_a_break(tmp_path, capsys):
     results = tmp_path / "results"
     older = init_run(results, SPEC, "20260101T000000Z", capsys)

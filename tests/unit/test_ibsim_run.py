@@ -2,6 +2,7 @@ import copy
 import io
 import json
 import re
+import subprocess
 import tarfile
 from pathlib import Path
 
@@ -11,6 +12,7 @@ import yaml
 from ibsim import __main__ as cli
 from ibsim import guest, run
 from ibsim.topology import HCA, Port, parse_netfile
+from rfl import manifest
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURES = REPO / "tests" / "fixtures" / "b-ibsim"
@@ -36,6 +38,56 @@ def port(spec: dict) -> Port:
 def test_every_spec_file_has_a_config_entry():
     specs = sorted(p.stem for p in (REPO / "tracks/b-ibsim/scenarios").glob("*.yaml"))
     assert specs == SCENARIOS == ["b-01", "b-02", "b-03", "b-04"]
+
+
+def test_track_b_breaks_rejects_runner_errors_before_a_run_starts():
+    # Skip both QEMU prerequisites. The invalid ID must stop run-init before any SSH call.
+    done = subprocess.run(["make", "-o", "track-b-guest", "-o", "track-b-image", "track-b-breaks",
+                           "RUN=invalid-id", "TRACK_B_INVENTORIES=-i unused"], cwd=REPO, capture_output=True, text=True)
+    assert done.returncode != 0 and "invalid-id" in done.stderr
+
+
+@pytest.mark.parametrize("fault", [
+    None, "wrong-check", "command-failed", "unfinished", "ordinary", "cleanup-failed", "missing", "wrong-exit",
+    "no-evidence", "stale",
+])
+def test_track_b_breaks_needs_the_missing_link_assertions(tmp_path, monkeypatch, fault):
+    calls = []
+    monkeypatch.setattr(guest, "REPO_ROOT", tmp_path)
+
+    def simulate(name, inventories, run_id, broken):
+        assert broken and inventories == [Path("unused")]
+        calls.append((name, run_id))
+        if fault == "missing" and name == "b-01":
+            return 1
+        problem = fault if name == "b-01" else None
+        tag = None if problem == "ordinary" else {"name": "missing-link", "description": "remove a link"}
+        directory = manifest.init(run.TRACK / "scenarios" / f"{name}.yaml", tmp_path / "results", run_id, tag)
+        (directory / "raw/observation").write_text("simulated\n")
+        data = manifest.read(directory)
+        for check in data["checks"]:
+            failure = None
+            if check["id"] in ("topology-discovered", "port-states"):
+                failure = "assertion-failed"
+                if check["id"] == "port-states" and problem in ("wrong-check", "command-failed"):
+                    failure = None if problem == "wrong-check" else "command-failed"
+            if check["id"] == "no-container-left" and problem == "cleanup-failed":
+                failure = "assertion-failed"
+            check.update(status="failed" if failure else "passed", failure_class=failure, evidence=["raw/observation"])
+            if check["id"] == "port-states" and problem == "no-evidence":
+                check["evidence"] = []
+        manifest.write(directory, data)
+        if problem != "unfinished":
+            manifest.finalize(directory)
+        if problem == "stale":
+            raise run.rfl.RflError("this run already has a manifest")
+        return 4 if problem == "wrong-exit" else 1
+
+    monkeypatch.setattr(run, "main", simulate)
+    run_id = "20261116T194838Z"
+    code = cli.main(["breaks", "-i", "unused", "--run-id", run_id])
+    assert code == (1 if fault else 0)
+    assert calls == [(name, run_id) for name in SCENARIOS]
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)

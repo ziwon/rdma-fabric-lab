@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import subprocess
 from pathlib import Path
 
@@ -326,8 +327,16 @@ def problems(run_dir: Path) -> list[str]:
 
 
 def find_run_dirs(results_root: Path, run_id: str | None = None) -> list[Path]:
-    base = results_root / run_id if run_id else results_root
-    return sorted(p.parent for p in base.glob("**/manifest.json"))
+    base = results_root
+    if run_id is not None:
+        pattern = load_schema("run-manifest.schema.json")["properties"]["run_id"]["pattern"]
+        if not re.fullmatch(pattern, run_id):
+            raise ManifestError(f"invalid run id: {run_id!r}")
+        base = results_root / run_id
+    dirs = sorted(p.parent for p in base.glob("**/manifest.json"))
+    if run_id is not None and not dirs:
+        raise ManifestError(f"{base}: no manifest found for run {run_id}")
+    return dirs
 
 
 # Version 1 manifests predate deliberate_break. Track B and Track C named their breaks in one input parameter.

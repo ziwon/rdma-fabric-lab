@@ -13,12 +13,14 @@ from __future__ import annotations
 import json
 import shlex
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
+from rfl import manifest
 from run import rfl
 from run.base import Outcome, RunBase, failed, passed, write_summary
 
@@ -40,6 +42,7 @@ ENVIRONMENT_CHECKS = ("image-pinned", "container-locked-down")
 BASELINE_CHECKS = ("subnet-up", "topology-discovered", "lids-unique", "port-states", "routes-shortest", "lid-reachability")
 FAULT_CHECKS = ("fault-resweep", "fault-topology", "fault-routes", "fault-reachability", "recovery-resweep", "recovered")
 CLOSING_CHECKS = ("no-container-left", "host-untouched")
+BREAK_CHECKS = ("topology-discovered", "port-states")
 
 
 def check_ids(params: dict) -> tuple[str, ...]:
@@ -498,3 +501,49 @@ def main(scenario_name: str, inventories: list[Path], run_id: str | None, broken
         write_summary(run)
         run.say(message)
     return code
+
+
+def break_problems(directory: Path) -> list[str]:
+    """A missing link must change both observations, even when other topology checks fail too."""
+    problems = manifest.problems(directory)
+    if problems:
+        return problems
+    data = manifest.read(directory)
+    broken = data.get("deliberate_break") or {}
+    if not data["finished_at"] or data["status"] != "failed" or broken.get("name") != "missing-link":
+        return ["expected a finalized, failed missing-link run"]
+    checks = {c["id"]: c for c in data["checks"]}
+    for name in BREAK_CHECKS:
+        check = checks.get(name, {})
+        if check.get("status") != "failed" or check.get("failure_class") != "assertion-failed" or not check.get("evidence"):
+            problems.append(f"{name}: expected an assertion failure with evidence")
+    for name in ENVIRONMENT_CHECKS + CLOSING_CHECKS:
+        if checks.get(name, {}).get("status") != "passed":
+            problems.append(f"{name}: expected passed")
+    for name, check in checks.items():
+        if check["failure_class"] not in (None, "assertion-failed"):
+            problems.append(f"{name}: {check['failure_class']}")
+    return problems
+
+
+def run_breaks(inventories: list[Path], run_id: str | None) -> int:
+    run_id = run_id or manifest.new_run_id()
+    specs = sorted((TRACK / "scenarios").glob("*.yaml"))
+    if not specs:
+        raise ValueError(f"no Track B scenarios under {TRACK}")
+    bad = []
+    for spec in specs:
+        try:
+            code = main(spec.stem, inventories, run_id, True)
+        except rfl.RflError as exc:
+            # A failed run-init may have found an older manifest with the same ID.
+            problems = [str(exc)]
+        else:
+            problems = break_problems(guest.REPO_ROOT / "results" / run_id / TRACK.name / spec.stem)
+            if code != manifest.EXIT_CODE["failed"]:
+                problems.append(f"runner exited {code}, expected 1")
+        if problems:
+            bad.append(spec.stem)
+            print(f"{spec.stem}: {'; '.join(problems)}", file=sys.stderr)
+    print(f"Track B breaks {run_id}: unexpected results: {', '.join(bad) or 'none'}")
+    return 1 if bad else 0

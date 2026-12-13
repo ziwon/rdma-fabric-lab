@@ -3,6 +3,7 @@
     python -m ibsim render --site sites/cel1.yaml --fabric compute --out tracks/b-ibsim/topologies/cel1-compute.net [--check]
     python -m ibsim image -i <inventory> -i <override> [--log <file>]
     python -m ibsim run --scenario b-01 -i <inventory> -i <override> [--run-id <id>] [--break]
+    python -m ibsim breaks -i <inventory> -i <override> [--run-id <id>]
 
 Everything that starts ibsim, OpenSM, a diagnostic tool or a container runs inside the Track B guest.
 """
@@ -107,6 +108,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--break", dest="broken", action="store_true",
                    help="simulate the topology without the scenario's break link, keep every expectation; the run must fail")
     p.set_defaults(func=lambda a: run.main(a.scenario, a.inventory, a.run_id, a.broken))
+    p = sub.add_parser("breaks", help="verify the missing-link assertions of every Track B scenario")
+    p.add_argument("-i", "--inventory", type=Path, action="append", required=True)
+    p.add_argument("--run-id", help="share one run id across scenarios")
+    p.set_defaults(func=lambda a: run.run_breaks(a.inventory, a.run_id))
     args = parser.parse_args(argv)
     return args.func(args)
 

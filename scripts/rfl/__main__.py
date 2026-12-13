@@ -59,6 +59,8 @@ def _cmd_run_finalize(args: argparse.Namespace) -> int:
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
+    if args.run_dirs and args.run_id is not None:
+        raise manifest.ManifestError("validate takes either run directories or --run-id")
     run_dirs = args.run_dirs or manifest.find_run_dirs(args.results_root, args.run_id)
     invalid = 0
     for run_dir in run_dirs:

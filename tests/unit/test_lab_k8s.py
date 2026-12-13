@@ -1,9 +1,11 @@
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from run import k8s, pcap
+from run.remote import Done
 
 FIX = Path(__file__).resolve().parents[1] / "fixtures" / "a-soft-roce"
 NODES = json.loads((FIX / "k8s/get-nodes.json").read_text())
@@ -12,6 +14,44 @@ PODS = json.loads((FIX / "k8s/test-pods.json").read_text())
 EXPECTED = {"cp1": "192.168.140.11", "worker1": "192.168.140.12", "worker2": "192.168.140.13"}
 CIDRS = {n["metadata"]["name"]: n["spec"]["podCIDR"] for n in NODES["items"]}
 SERVER_IP, CLIENT_IP = "10.244.2.102", "10.244.1.180"
+WGET_TIMEOUT = Done(1, "", "wget: download timed out\ncommand terminated with exit code 1\n")
+
+
+@pytest.fixture
+def policy_run(monkeypatch):
+    monkeypatch.setattr(k8s.time, "sleep", lambda _: None)
+    run = Mock(config={"request_timeout_s": 5, "policy_timeout_s": 60})
+    run.kubectl.return_value = Done(0, "networkpolicy created", "")
+    run.service_url.return_value = "http://server.test.svc.cluster.local/"
+    run.raw.side_effect = lambda rel, text: f"raw/{rel}"
+    return run
+
+
+@pytest.mark.parametrize("error", [
+    Done(255, "", "ssh: Connection reset by peer"),
+    Done(124, "", "ssh command exceeded 35 s"),
+    Done(1, "", "Error from server: unable to upgrade connection"),
+    Done(1, "", "wget: bad address 'server'"),
+    Done(0, "other server\n", ""),
+])
+def test_policy_deny_cannot_pass_on_an_unrelated_error(policy_run, error):
+    policy_run.client_get.side_effect = [WGET_TIMEOUT, error]
+    result = k8s.check_policy(policy_run, "network-policy-blocks", k8s.deny_policy("test", "id"), False)
+    assert result.status == "failed"
+    assert result.failure_class == ("command-failed" if error.rc else "assertion-failed")
+    assert result.evidence[-1].endswith("attempt-2.txt")
+
+
+def test_policy_deny_requires_consecutive_wget_timeouts(policy_run):
+    policy_run.client_get.side_effect = [WGET_TIMEOUT, Done(0, "server\n", ""), WGET_TIMEOUT, WGET_TIMEOUT]
+    result = k8s.check_policy(policy_run, "network-policy-blocks", k8s.deny_policy("test", "id"), False)
+    assert result.status == "passed" and policy_run.client_get.call_count == 4
+
+
+def test_policy_allow_can_recover_while_policy_propagates(policy_run):
+    policy_run.client_get.side_effect = [WGET_TIMEOUT, Done(0, "server\n", "")]
+    result = k8s.check_policy(policy_run, "network-policy-allows", k8s.allow_policy("test", "id", 8080), True)
+    assert result.status == "passed" and policy_run.client_get.call_count == 2
 
 
 def test_ready_nodes_on_their_contract_addresses_pass():

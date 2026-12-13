@@ -68,6 +68,10 @@ class Done:
     stderr: str
 
 
+class ProcessError(RuntimeError):
+    """A guest could not inspect or stop the processes of a run."""
+
+
 class CommandLog:
     """commands.log of a run: one line per command, with its host, exit code and duration."""
 
@@ -139,14 +143,19 @@ class Remote:
         return self.sh(f"sudo pkill -{signal} -s \"$(cat {self.dir}/{name}.pid)\" -x {shlex.quote(process)}")
 
     def run_processes(self) -> list[tuple[int, str]]:
-        return parse_process_list(self.sh(f"sudo sh -c {shlex.quote(find_run_processes_command(self.run_id))}").stdout)
+        scan = self.sh(f"sudo sh -c {shlex.quote(find_run_processes_command(self.run_id))}")
+        if scan.rc != 0:
+            raise ProcessError(f"process scan exited {scan.rc}: {scan.stderr.strip()}")
+        return parse_process_list(scan.stdout)
 
     def kill_run(self) -> list[tuple[int, str]]:
         """Stop every process of this run. Returns what was running before the first signal."""
         found = self.run_processes()
         if found:
             pids = " ".join(str(pid) for pid, _ in found)
-            self.sh(f"sudo kill -TERM {pids} 2>/dev/null; sleep 2; sudo kill -KILL {pids} 2>/dev/null; true")
+            stopped = self.sh(f"sudo kill -TERM {pids} 2>/dev/null; sleep 2; sudo kill -KILL {pids} 2>/dev/null; true")
+            if stopped.rc != 0:
+                raise ProcessError(f"stopping processes exited {stopped.rc}: {stopped.stderr.strip()}")
         return found
 
     def remove_dir(self) -> Done:
