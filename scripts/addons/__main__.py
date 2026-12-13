@@ -18,6 +18,8 @@ from pathlib import Path
 
 import yaml
 
+from fleet import gate
+
 from . import releases, schemas
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -46,6 +48,12 @@ def _manifests(helm: str, release: releases.Release, env: str, lock: dict, kubec
 
 
 def _cmd_apply(args: argparse.Namespace) -> int:
+    if args.env == "cel1":
+        if args.confirm != "cel1" or not args.connect or not args.connect.is_file():
+            raise releases.ReleaseError("cel1 requires --confirm cel1 and --connect <simulation inventory>")
+        found = gate.simulation_refusals([args.inventory, args.connect], {args.env}, args.kubeconfig)
+        if found:
+            raise releases.ReleaseError("cel1 deployment refused: " + "; ".join(found))
     lock = _lock()
     helm = str(TOOLS / "helm")
     for release in releases.select(releases.load(HELM_DIR / "releases.yaml"), args.env, args.release):
@@ -123,6 +131,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("apply", help="helm upgrade --install every release of the environment")
     p.add_argument("--env", required=True)
     p.add_argument("--kubeconfig", type=Path, required=True)
+    p.add_argument("--confirm", help="cel1 requires explicit confirmation")
+    p.add_argument("--inventory", type=Path, default=REPO_ROOT / "ansible/inventories/cel1")
+    p.add_argument("--connect", type=Path, help="connection inventory of the cel1 simulation")
     p.add_argument("--release")
     p.add_argument("--force", action="store_true",
                    help="upgrade even when chart version and values are unchanged, and take back fields another manager changed, "

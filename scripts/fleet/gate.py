@@ -8,7 +8,14 @@ only local files: the merged ansible-inventory listing and the kubeconfig. It co
 
 from __future__ import annotations
 
+import json
+import subprocess
+from pathlib import Path
 from urllib.parse import urlsplit
+
+import yaml
+
+from inventory.__main__ import _ansible_inventory
 
 LOOPBACK = "127.0.0.1"
 
@@ -59,14 +66,42 @@ def inventory_refusals(listing: dict, invented: set[str]) -> list[str]:
     return found
 
 
-def kubeconfig_refusals(kubeconfig: dict) -> list[str]:
+def kubeconfig_refusals(kubeconfig: dict, expected_server: str | None = None) -> list[str]:
     """Why a kubeconfig could make helm or kubectl reach something other than a forwarded guest API."""
-    clusters = kubeconfig.get("clusters") or []
-    if not clusters:
+    clusters = kubeconfig.get("clusters") if isinstance(kubeconfig, dict) else None
+    if not isinstance(clusters, list) or not clusters:
         return ["the kubeconfig names no cluster"]
     found = []
     for entry in clusters:
-        server = (entry.get("cluster") or {}).get("server")
+        if not isinstance(entry, dict) or not isinstance(entry.get("cluster"), dict):
+            found.append("invalid kubeconfig cluster entry")
+            continue
+        server = entry["cluster"].get("server")
         if not _loopback_url(server):
             found.append(f"cluster {entry.get('name')}: server {server} is not https://{LOOPBACK}:<forward>")
+        elif expected_server and server != expected_server:
+            found.append(f"cluster {entry.get('name')}: server {server} differs from the inventory forward {expected_server}")
     return found
+
+
+def simulation_refusals(inventories: list[Path], invented: set[str], kubeconfig: Path | None) -> list[str]:
+    """Validate the local files both before tool installation and at the Helm apply boundary."""
+    argv = [_ansible_inventory(), *(x for i in inventories for x in ("-i", str(i))), "--list"]
+    try:
+        listed = subprocess.run(argv, capture_output=True, text=True)
+        if listed.returncode:
+            return [f"ansible-inventory exited {listed.returncode}: {listed.stderr.strip()}"]
+        listing = json.loads(listed.stdout)
+        found = inventory_refusals(listing, invented)
+        if kubeconfig is not None:
+            first = next(iter(_hosts(listing, "kube_control_plane")), None)
+            own = listing.get("_meta", {}).get("hostvars", {}).get(first, {})
+            if own.get("rfl_inventory") not in invented:
+                found.append("no simulation control plane in the inventory")
+            config = yaml.safe_load(kubeconfig.read_text()) or {}
+            found += kubeconfig_refusals(config, own.get("rfl_kubeconfig_server"))
+        return found
+    except yaml.YAMLError:
+        return [f"invalid YAML in {kubeconfig}"]
+    except (OSError, json.JSONDecodeError) as exc:
+        return [f"cannot read simulation configuration: {exc}"]

@@ -4,7 +4,6 @@ and the gate of the targets that change an invented site. Nothing here connects 
 from __future__ import annotations
 
 import argparse
-import json
 import subprocess
 import sys
 from pathlib import Path
@@ -12,7 +11,6 @@ from pathlib import Path
 import yaml
 
 from addons import releases
-from inventory.__main__ import _ansible_inventory
 
 from . import gate, render, sim, site, values_keys
 
@@ -120,17 +118,7 @@ def _cmd_sim_profile(args: argparse.Namespace) -> int:
 
 def _cmd_sim_gate(args: argparse.Namespace) -> int:
     invented = {site.load(path).name for path in args.site}
-    argv = [_ansible_inventory(), *(x for i in args.inventory for x in ("-i", str(i))), "--list"]
-    listed = subprocess.run(argv, capture_output=True, text=True)
-    if listed.returncode != 0:
-        print(f"make {args.target}: ansible-inventory exited {listed.returncode}. Nothing was contacted.\n{listed.stderr}", file=sys.stderr)
-        return 2
-    found = gate.inventory_refusals(json.loads(listed.stdout), invented)
-    if args.kubeconfig:
-        if not args.kubeconfig.is_file():
-            found.append(f"no kubeconfig at {args.kubeconfig}")
-        else:
-            found += gate.kubeconfig_refusals(yaml.safe_load(args.kubeconfig.read_text()) or {})
+    found = gate.simulation_refusals(args.inventory, invented, args.kubeconfig)
     where = " + ".join(map(str, args.inventory)) + (f" and {args.kubeconfig}" if args.kubeconfig else "")
     if found:
         for reason in found:

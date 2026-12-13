@@ -81,10 +81,13 @@ fleet-k8s: ## Install Kubernetes on cel1 with ansible/playbooks/kubernetes.yml. 
 
 fleet-addons: ## helm upgrade --install the cel1 releases with the cel1 kubeconfig. Refuses without CONFIRM=cel1 and FLEET_CONNECT=<simulation inventory>
 	@$(CEL1_GATE)
+	@test -f "$(FLEET_CONNECT)" || { echo "make $@ needs FLEET_CONNECT=<simulation inventory>." >&2; exit 2; }
 	@test -f "$(CEL1_KUBECONFIG)" || { echo "make $@: no kubeconfig at $(CEL1_KUBECONFIG). Run make fleet-k8s first or set CEL1_KUBECONFIG." >&2; exit 2; }
-	@$(SIM_GATE) --kubeconfig $(CEL1_KUBECONFIG)
+	@$(SIM_GATE) --kubeconfig "$(CEL1_KUBECONFIG)"
 	$(MAKE) --no-print-directory versions SCOPE=fleet
-	$(MAKE) --no-print-directory addons ENV=cel1 KUBECONFIG_FILE=$(CEL1_KUBECONFIG)
+	$(MAKE) --no-print-directory tools
+	$(ADDONS) apply --env cel1 --kubeconfig "$(CEL1_KUBECONFIG)" --confirm "$(CONFIRM)" \
+		--inventory "$(FLEET_INVENTORY)" --connect "$(FLEET_CONNECT)" $(ADDONS_OPTIONS)
 
 fleet-cni-migrate: ## After make fleet-addons on a cel1 cluster built before Cilium got its own CNI directory: remove its old conflist on every node. Refuses without CONFIRM=cel1 and FLEET_CONNECT=<simulation inventory>
 	@$(CEL1_GATE)
