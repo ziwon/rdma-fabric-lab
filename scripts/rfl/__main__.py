@@ -84,16 +84,21 @@ def _cmd_specs(args: argparse.Namespace) -> int:
     return manifest.EXIT_INVALID if invalid else 0
 
 
-REPORT_STATUSES = ("passed", "failed", "blocked", "not_run", "never ran")
+REPORT_STATUSES = ("passed", "failed", "blocked", "not_run", "never ran", "stale")
 
 
 def _report_status(row: dict) -> str:
-    return row["latest"]["status"] if row["latest"] else "never ran"
+    latest = row["latest"]
+    if not latest:
+        return "never ran"
+    return "stale" if latest["stale"] else latest["status"]
 
 
 def _cmd_report(args: argparse.Namespace) -> int:
-    rows, invalid = manifest.latest_runs(args.results_root, args.run_id, args.specs or None)
+    rows, invalid = manifest.latest_runs(args.results_root, args.run_id, args.specs)
     print("Latest finished run of each scenario. Deliberate breaks, unfinished runs and older runs are not counted.")
+    if any(_report_status(row) == "stale" for row in rows):
+        print("Stale runs differ from the current scenario spec. Rerun those scenarios.")
     for kind in manifest.RESULT_KINDS:
         of_kind = [r for r in rows if r["result_kind"] == kind]
         print(f"\n{kind}")
@@ -205,7 +210,7 @@ def _parser() -> argparse.ArgumentParser:
     p = sub.add_parser("report", help="latest finished run of each scenario that is not a deliberate break")
     results_options(p)
     p.add_argument("--strict", action="store_true", help="exit 1 unless every required scenario passed")
-    p.add_argument("--specs", type=Path, nargs="*", help="scenario specs to report on, default tracks/*/scenarios/*.yaml")
+    p.add_argument("--specs", type=Path, nargs="+", help="report only these scenario specs, default tracks/*/scenarios/*.yaml")
     p.set_defaults(func=_cmd_report)
 
     p = sub.add_parser("versions", help="validate the version lock")

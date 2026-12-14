@@ -239,6 +239,61 @@ def test_report_counts_the_latest_finished_run_that_is_not_a_break(tmp_path, cap
     assert "required (MVP): 1 of 1 scenarios passed" in text
 
 
+@pytest.mark.parametrize("change", ["add", "rename", "kind", "description", "missing-check"])
+def test_a_past_pass_cannot_satisfy_a_different_spec(tmp_path, capsys, change):
+    spec = tmp_path / "fixture.yaml"
+    original = SPEC.read_text()
+    spec.write_text(original)
+    run = init_run(tmp_path, spec, RUN_ID, capsys)
+    complete_passed_run(run)
+    assert main(["run-finalize", str(run)]) == 0
+    if change == "missing-check":
+        path = run / "manifest.json"
+        data = json.loads(path.read_text())
+        data["checks"].pop()
+        path.write_text(json.dumps(data))
+    else:
+        spec.write_text({
+            "add": original + "  - id: third\n    description: Newly required.\n",
+            "rename": original.replace("id: second", "id: renamed"),
+            "kind": original.replace("software-rdma-measurement", "software-cluster-test"),
+            "description": original.replace("description:", "description: revised ", 1),
+        }[change])
+    assert main(["validate", str(run)]) == 0
+    for options in ([], ["--run-id", RUN_ID]):
+        code, text = report(tmp_path, [spec], capsys, "--strict", *options)
+        assert code == 1
+        assert scenario_line(text, "unit-fixture").split()[:3] == ["stale", "a-soft-roce/unit-fixture", RUN_ID]
+        assert "required (MVP): 0 of 1 scenarios passed" in text
+    assert report(tmp_path, [spec], capsys)[0] == 0
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_explicit_report_specs_exclude_unrelated_runs_even_with_a_run_id(tmp_path, capsys, invalid):
+    other = tmp_path / "other.yaml"
+    other.write_text(SPEC.read_text().replace("unit-fixture", "other-fixture"))
+    selected = init_run(tmp_path, SPEC, RUN_ID, capsys)
+    complete_passed_run(selected)
+    assert main(["run-finalize", str(selected)]) == 0
+    unrelated = init_run(tmp_path, other, RUN_ID, capsys)
+    assert fail_check(unrelated, "first", "failed", "command-failed") == 0
+    assert main(["run-finalize", str(unrelated)]) == 1
+    if invalid:
+        (unrelated / "manifest.json").write_text("invalid")
+    for options in ([], ["--run-id", RUN_ID]):
+        code, text = report(tmp_path, [SPEC], capsys, "--strict", *options)
+        assert code == 0 and "required (MVP): 1 of 1" in text and "other-fixture" not in text
+        assert report(tmp_path, [other], capsys, "--strict", *options)[0] == (4 if invalid else 1)
+
+
+def test_explicit_specs_with_run_id_still_require_the_selected_scenarios(tmp_path, capsys):
+    other = tmp_path / "other.yaml"
+    other.write_text(SPEC.read_text().replace("unit-fixture", "other-fixture"))
+    init_run(tmp_path, other, RUN_ID, capsys)
+    code, text = report(tmp_path, [SPEC], capsys, "--strict", "--run-id", RUN_ID)
+    assert code == 1 and "never ran" in scenario_line(text, "unit-fixture")
+
+
 def test_report_groups_by_result_kind_with_optional_apart(tmp_path, capsys):
     results = tmp_path / "results"
     optional = tmp_path / "optional.yaml"

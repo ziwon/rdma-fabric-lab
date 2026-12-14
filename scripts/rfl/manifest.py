@@ -358,26 +358,40 @@ def scenario_spec_paths() -> list[Path]:
     return sorted(REPO_ROOT.glob("tracks/*/scenarios/*.yaml"))
 
 
+def matches_spec(data: dict, spec: dict) -> bool:
+    """Compare the declarations captured at run-init, independent of YAML formatting."""
+    checks = [{"id": c["id"], "description": c["description"]} for c in data["checks"]]
+    return checks == spec["checks"] and all(data[k] == v for k, v in spec.items() if k != "checks")
+
+
 def latest_runs(results_root: Path, run_id: str | None = None, specs: list[Path] | None = None) -> tuple[list[dict], list[dict]]:
     """One row per scenario with its latest finished run that is not a deliberate break, and every invalid run directory.
 
-    Without run_id every scenario spec gets a row, so a scenario that never ran shows as such.
+    Explicit specs bound the report even with a run id. Otherwise a run id shows only its own scenarios.
     """
+    declared = {}
     scenarios: dict[tuple[str, str], dict] = {}
-    if run_id is None:
-        for path in scenario_spec_paths() if specs is None else specs:
-            spec = load_spec(path)
-            scenarios[(spec["track"], spec["scenario"])] = {"required": spec["required"], "result_kind": spec["result_kind"], "runs": []}
+    for path in scenario_spec_paths() if specs is None else specs:
+        spec = load_spec(path)
+        key = spec["track"], spec["scenario"]
+        declared[key] = spec
+        if run_id is None or specs is not None:
+            scenarios[key] = {"required": spec["required"], "result_kind": spec["result_kind"], "runs": []}
     invalid = []
     for run_dir in find_run_dirs(results_root, run_id):
+        if specs is not None and (run_dir.parent.name, run_dir.name) not in declared:
+            continue
         broken = problems(run_dir)
         if broken:
             invalid.append({"dir": str(run_dir), "problems": broken})
             continue
         manifest = read(run_dir)
-        entry = scenarios.setdefault((manifest["track"], manifest["scenario"]),
-                                     {"required": manifest["required"], "result_kind": manifest["result_kind"], "runs": []})
+        key = manifest["track"], manifest["scenario"]
+        spec = declared.get(key)
+        basis = spec or manifest
+        entry = scenarios.setdefault(key, {"required": basis["required"], "result_kind": basis["result_kind"], "runs": []})
         entry["runs"].append({"run_id": manifest["run_id"], "status": manifest["status"], "dir": str(run_dir),
+                              "stale": spec is not None and not matches_spec(manifest, spec),
                               "finished": manifest["finished_at"] is not None,
                               "deliberate_break": deliberate_break_of(manifest)})
     rows = []
