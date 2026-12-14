@@ -113,6 +113,22 @@ def test_the_comparison_names_exactly_the_drift_and_the_next_sync_undoes_it():
     assert reconcile.plan(nb, wanted).changes == []
 
 
+@pytest.mark.parametrize(("kind", "field"), [("ip", "description"), ("cable", "label"), ("site", "description")])
+def test_repair_preserves_operator_tags_added_after_the_plan(kind, field):
+    nb, wanted = synced()
+    existing, _, _ = reconcile.read(nb)
+    endpoint = reconcile.ENDPOINTS[kind]
+    key, obj = next(iter(existing[kind].items()))
+    nb.update(endpoint, [{"id": obj["id"], field: "drift"}])
+    plan = reconcile.plan(nb, wanted)
+    extra = nb.create("extras/tags", [{"slug": "owner-note", "name": "Owner note"}])[0]
+    nb.update(endpoint, [{"id": obj["id"], "tags": [existing["tag"][model.TAG]["id"], extra["id"]]}])
+    assert reconcile.apply(nb, wanted, plan) == {"create": 0, "update": 1, "delete": 0}
+    repaired = reconcile.read(nb)[0][kind][key]
+    assert {t["slug"] for t in repaired["tags"]} == {model.TAG, "owner-note"}
+    assert reconcile.plan(nb, wanted).changes == []
+
+
 def test_without_prune_a_stray_managed_object_stays():
     nb, wanted = synced()
     tag = reconcile.read(nb)[0]["tag"][model.TAG]["id"]

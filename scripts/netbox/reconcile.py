@@ -238,7 +238,7 @@ def apply(client, wanted: dict[str, dict[str, dict]], p: Plan, prune: bool = Tru
                 key_ids[kind][k] = obj["id"]
         done["create"] += len(creates)
         updates = [c.key for c in by.get(("update", kind), [])]
-        rows = [{"id": key_ids[kind][k], **payload(kind, k, wanted[kind][k], key_ids, tag_id)} for k in updates]
+        rows = [{"id": key_ids[kind][k], **payload(kind, k, wanted[kind][k], key_ids, tag_id=None)} for k in updates]
         if kind == "cable":
             for row in rows:
                 row.pop("a_terminations")
