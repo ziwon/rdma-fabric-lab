@@ -1,8 +1,10 @@
+import subprocess
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
-from addons import releases
+from addons import __main__ as cli, releases
 
 LOCK = {"components": {
     "cni.cilium_chart": {"value": "1.20.4"},
@@ -43,6 +45,25 @@ def test_an_environment_gets_its_releases_in_table_order(tmp_path):
 def test_asking_for_a_release_the_environment_does_not_install_fails(tmp_path):
     with pytest.raises(releases.ReleaseError):
         releases.select(releases.load(table(tmp_path, TABLE)), "lab", "gpu-operator")
+
+
+@pytest.mark.parametrize(("command", "option"), [("template", "--out"), ("apply", "--kubeconfig")])
+@pytest.mark.parametrize(("env", "extra"), [("lba", []), ("lab", ["--release", "ciluim"]),
+                                            ("lab", ["--release", "gpu-operator"])])
+def test_invalid_selection_stops_before_any_tool_or_output_directory(tmp_path, command, option, env, extra, capsys):
+    out = tmp_path / "absent"
+    with patch.object(cli.subprocess, "run", side_effect=AssertionError("unexpected tool call")):
+        assert cli.main([command, "--env", env, option, str(out), *extra]) == 2
+    assert (extra[-1] if extra else env) in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_template_renders_all_crd_sources_but_validates_only_the_requested_release(tmp_path):
+    with patch.object(cli.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as runner:
+        assert cli.main(["template", "--env", "lab", "--release", "multus", "--out", str(tmp_path)]) == 0
+    calls = [call.args[0] for call in runner.call_args_list]
+    assert [argv[2] for argv in calls if Path(argv[0]).name == "helm"] == ["cilium", "multus", "whereabouts"]
+    assert [argv[-1] for argv in calls if Path(argv[0]).name == "kubeconform"] == [str(tmp_path / "lab-multus.yaml")]
 
 
 def test_apply_installs_the_locked_chart_with_the_environment_values(tmp_path, helm_dir):

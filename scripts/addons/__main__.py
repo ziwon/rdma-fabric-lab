@@ -48,6 +48,7 @@ def _manifests(helm: str, release: releases.Release, env: str, lock: dict, kubec
 
 
 def _cmd_apply(args: argparse.Namespace) -> int:
+    selected = releases.select(releases.load(HELM_DIR / "releases.yaml"), args.env, args.release)
     if args.env == "cel1":
         if args.confirm != "cel1" or not args.connect or not args.connect.is_file():
             raise releases.ReleaseError("cel1 requires --confirm cel1 and --connect <simulation inventory>")
@@ -56,7 +57,7 @@ def _cmd_apply(args: argparse.Namespace) -> int:
             raise releases.ReleaseError("cel1 deployment refused: " + "; ".join(found))
     lock = _lock()
     helm = str(TOOLS / "helm")
-    for release in releases.select(releases.load(HELM_DIR / "releases.yaml"), args.env, args.release):
+    for release in selected:
         version = releases.chart_version(release, lock)
         desired = releases.desired_values(release, args.env, HELM_DIR, lock)
         metadata = _helm_json(releases.get_argv(helm, "metadata", release, args.kubeconfig))
@@ -76,11 +77,13 @@ def _cmd_apply(args: argparse.Namespace) -> int:
 
 
 def _cmd_template(args: argparse.Namespace) -> int:
+    installed = releases.select(releases.load(HELM_DIR / "releases.yaml"), args.env)
+    selected = releases.select(installed, args.env, args.release)
     lock = _lock()
     kube_version = lock["components"]["k8s.kubernetes"]["value"]
     args.out.mkdir(parents=True, exist_ok=True)
     rendered: dict[str, Path] = {}
-    for release in releases.select(releases.load(HELM_DIR / "releases.yaml"), args.env):
+    for release in installed:
         argv = releases.template_argv(str(TOOLS / "helm"), release, args.env, lock, HELM_DIR, kube_version)
         print("+", " ".join(argv), flush=True)
         out = subprocess.run(argv, capture_output=True, text=True)
@@ -98,9 +101,9 @@ def _cmd_template(args: argparse.Namespace) -> int:
     print(f"{args.env}: {len(written)} schemas from {len(definitions)} CRDs in {schema_dir}", flush=True)
     custom = schemas.kinds(definitions)
     failed = False
-    for name, path in rendered.items():
-        if args.release and name != args.release:
-            continue
+    for release in selected:
+        name = release.name
+        path = rendered[name]
         check = [
             str(TOOLS / "kubeconform"), "-strict", "-output", "json", "-verbose", "-ignore-missing-schemas",
             "-kubernetes-version", kube_version.lstrip("v"),

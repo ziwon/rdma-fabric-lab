@@ -32,11 +32,11 @@ def _merge(base: dict, over: dict) -> dict:
 
 def cilium_values(table: list[releases.Release], helm_dir: Path, env: str) -> dict | None:
     """Merged values of the cilium chart in env, in the order helm applies them."""
-    chosen = [r for r in releases.select(table, env) if r.chart == "cilium"]
-    if not chosen:
+    cilium = next((r for r in table if r.chart == "cilium" and env in r.environments), None)
+    if cilium is None:
         return None
     merged: dict = {}
-    for path in releases.values_files(chosen[0], env, helm_dir):
+    for path in releases.values_files(cilium, env, helm_dir):
         merged = _merge(merged, yaml.safe_load(path.read_text()) or {})
     return merged
 

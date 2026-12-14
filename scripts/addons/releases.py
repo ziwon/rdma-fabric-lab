@@ -74,8 +74,13 @@ def load(path: Path) -> list[Release]:
 
 
 def select(releases: list[Release], env: str, only: str | None = None) -> list[Release]:
-    chosen = [r for r in releases if env in r.environments and (only is None or r.name == only)]
-    if only is not None and not chosen:
+    installed = [r for r in releases if env in r.environments]
+    if not installed:
+        raise ReleaseError(f"no releases for environment {env}")
+    if only is None:
+        return installed
+    chosen = [r for r in installed if r.name == only]
+    if not chosen:
         raise ReleaseError(f"release {only} is not installed in environment {env}")
     return chosen
 
