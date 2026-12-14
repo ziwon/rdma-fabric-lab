@@ -17,35 +17,12 @@ export LAB_PROFILE=lab PATH=$repo/.venv/bin:$PATH
 export BUILDER_LAB_DIR=${BUILDER_LAB_DIR:-${LAB_DIR:-$repo/.lab}/builder}
 [[ $(realpath -m "$BUILDER_LAB_DIR") != "$(realpath -m "$repo/.lab/ibsim")" ]] \
   || { echo "BUILDER_LAB_DIR is the Track B guest's directory. Choose another." >&2; exit 2; }
-n=0
-printf 'step\texpect\texit\tlog\n' > "$out/steps.tsv"
+# shellcheck disable=SC1091
+source "$here/steps.sh"
 
 lab() { "$here/lab.sh" "$@"; }
 builder() { env LAB_PROFILE=ibsim LAB_DIR="$BUILDER_LAB_DIR" make "$@"; }
 kc() { lab ssh cp1 "sudo kubectl --kubeconfig /etc/kubernetes/admin.conf $*"; }
-
-step() {
-  local name=$1 expect=$2 rc=0 log
-  shift 2
-  n=$((n + 1))
-  log=$(printf '%s/%02d-%s.log' "$out" "$n" "$name")
-  printf '$ %s\n' "$*" > "$log"
-  "$@" >> "$log" 2>&1 || rc=$?
-  printf '%s\t%s\t%s\t%s\n' "$name" "$expect" "$rc" "${log#"$repo"/}" >> "$out/steps.tsv"
-  local verdict=ok
-  if [[ $expect == 0 && $rc != 0 ]] || [[ $expect == nonzero && $rc == 0 ]]; then verdict=UNEXPECTED; fi
-  printf '%02d %-34s expect %-7s exit %-3s %s\n' "$n" "$name" "$expect" "$rc" "$verdict"
-}
-
-last_log() { local logs=("$out"/[0-9][0-9]-"$1".log); printf '%s\n' "${logs[-1]}"; }
-run_id_of() { grep -oE 'results/[0-9]{8}T[0-9]{6}Z' "$(last_log "$1")" | head -n1 | cut -d/ -f2; }
-
-# Every host of the last PLAY RECAP in the log of step $1 reports changed=0.
-unchanged() {
-  awk '/^PLAY RECAP/ { recap = 1; hosts = 0; bad = 0; next }
-       recap && /changed=/ { hosts++; if ($0 !~ /changed=0 /) bad++ }
-       END { printf "%d hosts, %d with changes\n", hosts, bad; exit (hosts == 0 || bad) }' "$(last_log "$1")"
-}
 
 # Every lab release reports unchanged in the log of step $1.
 releases_unchanged() {
@@ -93,19 +70,14 @@ cni_dirs() {
   done
 }
 gids() { for w in worker1 worker2; do echo "== $w"; lab ssh "$w" 'cat /sys/class/infiniband/*/ports/1/gid_attrs/ndevs/* 2>/dev/null | sort | uniq -c' < /dev/null; done; }
-# RXE numbers are collected with no other guest competing: every QEMU process must be a lab profile guest.
-only_lab_guests() {
-  local others
-  pgrep -af '^qemu-system-x86_64 ' | sed -E "s/ -drive .*//" || true
-  others=$(pgrep -af '^qemu-system-x86_64 ' | grep -vE -- '-name (cp1|worker1|worker2),process=rfl-lab-' || true)
-  [[ -z $others ]] || { echo "other guests run: $others"; return 1; }
-}
 
 step lab-down 0 make lab-down
 step builder-down 0 builder lab-down
 step lab-wipe 0 make lab-wipe
 step builder-wipe 0 builder lab-wipe
+trap stop_on_error EXIT
 step lab-up 0 make lab-up
+step check-forwards 0 "$here/lab.sh" check-forwards
 step versions-k8s-rdma 0 make versions SCOPE=k8s-rdma
 step bootstrap 0 make bootstrap
 step rxe-up 0 make rxe-up
@@ -154,4 +126,3 @@ step report 0 make report
   done
 } > "$out/runs.tsv"
 printf '\nsteps: %s\nruns:  %s\n' "$out/steps.tsv" "$out/runs.tsv"
-awk -F'\t' 'NR > 1 && (($2 == "0" && $3 != 0) || ($2 == "nonzero" && $3 == 0)) { bad++ } END { print (bad ? bad : 0) " unexpected exit codes"; exit (bad ? 1 : 0) }' "$out/steps.tsv"

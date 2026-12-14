@@ -308,10 +308,24 @@ def _flatten(listing: dict, group: str) -> list[str]:
     return hosts
 
 
+def check_forwards(profile: Profile, listing: dict) -> None:
+    hosts = listing["_meta"]["hostvars"]
+    if set(hosts) != {g.name for g in profile.guests}:
+        raise ProfileError("the merged inventory must contain exactly the guests of this profile")
+    for guest in profile.guests:
+        host = hosts[guest.name]
+        if host.get("ansible_host") != "127.0.0.1" or host.get("ansible_port") != guest.ssh_port:
+            raise ProfileError(f"{guest.name}: expected SSH forward 127.0.0.1:{guest.ssh_port}")
+    first = (listing.get("kube_control_plane", {}).get("hosts") or [None])[0]
+    url = api_url(profile, listing)
+    if not url or hosts[first].get("rfl_kubeconfig_server") != url:
+        raise ProfileError(f"{first}: expected the profile's API forward ({url})")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="guests.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["rows", "inventory-path", "switches", "qemu-flags", "qemu-nics",
-                                            "network-config", "override", "api-url"])
+                                            "network-config", "override", "api-url", "check-forwards"])
     parser.add_argument("profile", type=Path)
     parser.add_argument("--guest")
     parser.add_argument("--lab-dir")
@@ -355,6 +369,8 @@ def main(argv: list[str] | None = None) -> int:
             print(header + yaml.safe_dump(inventory, sort_keys=False), end="")
         elif args.command == "api-url":
             print(api_url(profile, listing) or "")
+        elif args.command == "check-forwards":
+            check_forwards(profile, listing)
     except ProfileError as exc:
         print(f"guests.py: {args.profile}: {exc}", file=sys.stderr)
         return 2

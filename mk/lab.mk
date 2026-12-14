@@ -18,6 +18,17 @@ LAB_PLAYBOOK = $(BIN)/ansible-playbook $(foreach i,$(LAB_INVENTORIES),-i $(i))
 # the endpoint directly and leaves this empty.
 LAB_API_URL ?= $(if $(wildcard $(LAB_STATE)/.listing.json),$(shell $(LAB_HARNESS_ENV) $(LAB_HARNESS) api-url))
 
+ifeq ($(RFL_QEMU_ONLY),1)
+# Acceptance must use both inventories, including the verified API URL on the first control plane.
+override LAB_INVENTORIES = $(LAB_PAIR)
+override LAB_API_URL =
+.PHONY: lab-check-forwards
+lab-check-forwards: venv
+	$(LAB_HARNESS_ENV) $(LAB_HARNESS) check-forwards
+
+lab-lock k8s-lock cleanup reset-lab: lab-check-forwards
+endif
+
 .PHONY: lab-up lab-down lab-status lab-wipe lab-lock preflight bootstrap rxe-up
 
 lab-up: venv ## QEMU harness: boot the guests of LAB_PROFILE and write their override inventory

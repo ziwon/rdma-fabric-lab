@@ -11,34 +11,16 @@ repo=$(cd "$here/../../.." && pwd)
 out=$repo/.lab/acceptance/$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$out"
 cd "$repo"
-n=0
-printf 'step\texpect\texit\tlog\n' > "$out/steps.tsv"
+export LAB_PROFILE=lab
+# shellcheck disable=SC1091
+source "$here/steps.sh"
 
 lab() { "$here/lab.sh" "$@"; }
-
-# step <name> <expect: 0|nonzero> <command...>
-step() {
-  local name=$1 expect=$2 rc=0 log
-  shift 2
-  n=$((n + 1))
-  log=$(printf '%s/%02d-%s.log' "$out" "$n" "$name")
-  printf '$ %s\n' "$*" > "$log"
-  "$@" >> "$log" 2>&1 || rc=$?
-  printf '%s\t%s\t%s\t%s\n' "$name" "$expect" "$rc" "${log#"$repo"/}" >> "$out/steps.tsv"
-  local verdict=ok
-  if [[ $expect == 0 && $rc != 0 ]] || [[ $expect == nonzero && $rc == 0 ]]; then verdict=UNEXPECTED; fi
-  printf '%02d %-34s expect %-7s exit %-3s %s\n' "$n" "$name" "$expect" "$rc" "$verdict"
-}
-
-run_id_of() {
-  local logs=("$out"/*-"$1".log)
-  grep -oE 'results/[0-9]{8}T[0-9]{6}Z' "${logs[-1]}" | head -n1 | cut -d/ -f2
-}
 
 both() { lab ssh worker1 "$@" < /dev/null && lab ssh worker2 "$@" < /dev/null; }
 
 # NIC name of a guest as the harness wrote it into the override inventory.
-nic() { awk -v h="$1:" -v k="$2:" '$1 == h { f = 1 } f && $1 == k { print $2; exit }' "$repo/.lab/inventory.yml"; }
+nic() { awk -v h="$1:" -v k="$2:" '$1 == h { f = 1 } f && $1 == k { print $2; exit }' "${LAB_DIR:-$repo/.lab}/inventory.yml"; }
 
 # Every process that carries a run marker, with the marker, then the run directories.
 # shellcheck disable=SC2016 # expands inside the guest
@@ -51,7 +33,9 @@ sed -e 's#rdma: 10.77.0.0/24#rdma: 172.17.0.0/24#' -e 's#multus_pool: 10.77.0.10
 
 step lab-down 0 make lab-down
 step lab-wipe 0 make lab-wipe
+trap stop_on_error EXIT
 step lab-up 0 make lab-up
+step check-forwards 0 "$here/lab.sh" check-forwards
 w1_lab=$(nic worker1 lab_rdma_nic)
 step doctor 0 make doctor
 step doctor-overlapping-plan nonzero make doctor LAB_PLAN="$overlap_plan"
@@ -66,20 +50,24 @@ step rxe-up-again 0 make rxe-up
 step rxe-test-rerun 0 make rxe-test SCENARIO=vm-rxe-rerun
 step rxe-test-reboot 0 make rxe-test SCENARIO=vm-rxe-reboot
 
+bad=0
 step break-disable-rfl-rxe 0 both sudo systemctl disable rfl-rxe.service
-step rxe-test-reboot-unit-disabled nonzero make rxe-test SCENARIO=vm-rxe-reboot
+step rxe-test-reboot-unit-disabled 0 scenario_result rxe-unit-disabled broken 'rfl-rxe.service disabled on both workers' rxe-test SCENARIO=vm-rxe-reboot || bad=1
 step restore-rxe-up 0 make rxe-up
-step rxe-test-after-restore 0 make rxe-test
+step rxe-test-after-restore 0 scenario_result rxe-unit-disabled repaired rxe-test SCENARIO=vm-rxe-reboot
+(( bad == 0 ))
 
 step fault-worker1-lab-link-down 0 lab ssh worker1 sudo ip link set dev "$w1_lab" down
-step rxe-test-link-down nonzero make rxe-test
+step rxe-test-link-down 0 scenario_result lab-link-down broken 'worker1 lab NIC is down' rxe-test SCENARIO=vm-rxe-baseline || bad=1
 step restore-worker1-lab-link 0 lab ssh worker1 "sudo ip link set dev $w1_lab up && sleep 5 && ip -br addr show dev $w1_lab"
-step rxe-test-link-restored 0 make rxe-test
+step rxe-test-link-restored 0 scenario_result lab-link-down repaired rxe-test SCENARIO=vm-rxe-baseline
+(( bad == 0 ))
 
 step fault-worker1-egress-loss 0 lab ssh worker1 sudo tc qdisc add dev "$w1_lab" root netem loss 100%
-step rxe-test-egress-loss nonzero make rxe-test
+step rxe-test-egress-loss 0 scenario_result egress-loss broken 'worker1 drops all egress on its lab NIC' rxe-test SCENARIO=vm-rxe-baseline || bad=1
 step restore-worker1-qdisc 0 lab ssh worker1 sudo tc qdisc del dev "$w1_lab" root
-step rxe-test-loss-restored 0 make rxe-test
+step rxe-test-loss-restored 0 scenario_result egress-loss repaired rxe-test SCENARIO=vm-rxe-baseline
+(( bad == 0 ))
 
 # A decoy process carrying another run id must survive the cleanup of the crashed run.
 decoy=20991231T235959Z
@@ -101,7 +89,7 @@ step cleanup-decoy-run 0 make cleanup RUN="$decoy"
 step cleanup-without-run nonzero make cleanup
 
 step reset-lab-without-confirm nonzero make reset-lab
-step reset-playbook-without-confirm nonzero .venv/bin/ansible-playbook -i ansible/inventories/lab -i .lab/inventory.yml ansible/playbooks/reset.yml
+step reset-playbook-without-confirm nonzero .venv/bin/ansible-playbook -i ansible/inventories/lab -i "${LAB_DIR:-$repo/.lab}/inventory.yml" ansible/playbooks/reset.yml
 step device-after-refused-reset 0 both 'rdma link show; ip -br -4 addr show; systemctl is-active rfl-rxe.service'
 
 step collect 0 make collect
@@ -121,4 +109,3 @@ step report 0 make report
   printf 'collect\t%s\n' "$(run_id_of collect)"
 } > "$out/runs.tsv"
 printf '\nsteps: %s\nruns:  %s\n' "$out/steps.tsv" "$out/runs.tsv"
-awk -F'\t' 'NR > 1 && (($2 == "0" && $3 != 0) || ($2 == "nonzero" && $3 == 0)) { bad++ } END { print (bad ? bad : 0) " unexpected exit codes"; exit (bad ? 1 : 0) }' "$out/steps.tsv"

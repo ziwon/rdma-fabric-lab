@@ -70,3 +70,36 @@ def test_a_command_line_lab_dir_reaches_the_track_b_and_track_c_inventories(tmp_
                          text=True, check=True, env={"PATH": f"{ROOT / '.venv' / 'bin'}:/usr/bin:/bin", "HOME": str(tmp_path)})
     line = next(line for line in out.stdout.splitlines() if runner in line)
     assert f"-i {tmp_path}/inventory.yml" in line
+
+
+@pytest.mark.parametrize("fault", ["absent", "empty", "partial", "remote", "wrong-port", "wrong-api", "extra", None])
+def test_acceptance_requires_the_whole_profile_on_its_local_forwards(tmp_path, fault):
+    import yaml
+
+    hosts = {name: {"ansible_host": "127.0.0.1", "ansible_port": port}
+             for name, port in (("cp1", 22211), ("worker1", 22212), ("worker2", 22213))}
+    hosts["cp1"]["rfl_kubeconfig_server"] = "https://127.0.0.1:22643"
+    if fault == "partial":
+        del hosts["worker2"]
+    if fault == "remote":
+        hosts["worker1"]["ansible_host"] = "192.168.140.12"
+    if fault == "wrong-port":
+        hosts["worker1"]["ansible_port"] = 22213
+    if fault == "wrong-api":
+        hosts["cp1"]["rfl_kubeconfig_server"] = "https://192.168.140.11:6443"
+    if fault == "extra":
+        hosts["stray"] = {"ansible_host": "192.168.140.100"}
+    if fault != "absent":
+        (tmp_path / "inventory.yml").write_text("" if fault == "empty" else yaml.safe_dump({"all": {"hosts": hosts}}))
+    # Replacing LAB_PLAYBOOK keeps even a regressed makefile from contacting the inventory.
+    result = subprocess.run(["make", "bootstrap", "RFL_QEMU_ONLY=1", f"LAB_DIR={tmp_path}", "LAB_PLAYBOOK=echo REACHED"],
+                            cwd=ROOT, capture_output=True, text=True,
+                            env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)})
+    assert (result.returncode == 0) == (fault is None), result.stderr
+    assert ("REACHED ansible/playbooks/bootstrap.yml\n" in result.stdout) == (fault is None)
+
+
+def test_normal_vmware_make_can_still_use_a_custom_inventory(tmp_path):
+    out = subprocess.run(["make", "-n", "bootstrap", f"LAB_DIR={tmp_path}", "LAB_OVERRIDE=vmware.yml"], cwd=ROOT,
+                         capture_output=True, text=True, check=True)
+    assert "-i ansible/inventories/lab -i vmware.yml" in out.stdout

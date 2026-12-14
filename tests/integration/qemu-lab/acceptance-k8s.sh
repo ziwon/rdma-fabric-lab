@@ -14,34 +14,10 @@ out=$repo/.lab/acceptance-k8s/$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$out"
 cd "$repo"
 export LAB_PROFILE=lab
-n=0
-printf 'step\texpect\texit\tlog\n' > "$out/steps.tsv"
+# shellcheck disable=SC1091
+source "$here/steps.sh"
 
 lab() { "$here/lab.sh" "$@"; }
-
-# step <name> <expect: 0|nonzero> <command...>
-step() {
-  local name=$1 expect=$2 rc=0 log
-  shift 2
-  n=$((n + 1))
-  log=$(printf '%s/%02d-%s.log' "$out" "$n" "$name")
-  printf '$ %s\n' "$*" > "$log"
-  "$@" >> "$log" 2>&1 || rc=$?
-  printf '%s\t%s\t%s\t%s\n' "$name" "$expect" "$rc" "${log#"$repo"/}" >> "$out/steps.tsv"
-  local verdict=ok
-  if [[ $expect == 0 && $rc != 0 ]] || [[ $expect == nonzero && $rc == 0 ]]; then verdict=UNEXPECTED; fi
-  printf '%02d %-34s expect %-7s exit %-3s %s\n' "$n" "$name" "$expect" "$rc" "$verdict"
-}
-
-last_log() { local logs=("$out"/*-"$1".log); printf '%s\n' "${logs[-1]}"; }
-run_id_of() { grep -oE 'results/[0-9]{8}T[0-9]{6}Z' "$(last_log "$1")" | head -n1 | cut -d/ -f2; }
-
-# Every host of the last PLAY RECAP in the log of step $1 reports changed=0.
-unchanged() {
-  awk '/^PLAY RECAP/ { recap = 1; hosts = 0; bad = 0; next }
-       recap && /changed=/ { hosts++; if ($0 !~ /changed=0 /) bad++ }
-       END { printf "%d hosts, %d with changes\n", hosts, bad; exit (hosts == 0 || bad) }' "$(last_log "$1")"
-}
 
 kubectl_cp1() { lab ssh cp1 "sudo kubectl --kubeconfig /etc/kubernetes/admin.conf $*" < /dev/null; }
 one_revision() {
@@ -67,7 +43,9 @@ agents_back() { kubectl_cp1 "-n kube-system rollout status daemonset/cilium --ti
 
 step lab-down 0 make lab-down
 step lab-wipe 0 make lab-wipe
+trap stop_on_error EXIT
 step lab-up 0 make lab-up
+step check-forwards 0 "$here/lab.sh" check-forwards
 step harness-sockets 0 harness_sockets
 step versions-k8s 0 make versions SCOPE=k8s
 step bootstrap 0 make bootstrap
@@ -86,14 +64,19 @@ step vm-rxe-baseline-on-k8s 0 make rxe-test
 step inventory-check-lab 0 make inventory-check INVENTORY=lab
 
 step break-delete-worker1-cilium-agent 0 delete_worker1_agent
-step k8s-baseline-agent-deleted nonzero env RFL_BREAK=cilium-agent-deleted RFL_BREAK_WHAT='the Cilium agent pod of worker1 was deleted just before the run' make k8s-test
+bad=0
+step k8s-baseline-agent-deleted 0 scenario_result cilium-agent-deleted broken \
+  'the Cilium agent pod of worker1 was deleted just before the run' k8s-test || bad=1
 step restore-cilium-agents 0 agents_back
-step k8s-baseline-agents-back 0 make k8s-test
+step k8s-baseline-agents-back 0 scenario_result cilium-agent-deleted repaired k8s-test
+(( bad == 0 ))
 
 step break-drop-vxlan-on-worker1 0 vxlan_fault -I
-step k8s-baseline-vxlan-dropped nonzero env RFL_BREAK=vxlan-dropped RFL_BREAK_WHAT='iptables on worker1 drops VXLAN on the management NIC' make k8s-test
+step k8s-baseline-vxlan-dropped 0 scenario_result vxlan-dropped broken \
+  'iptables on worker1 drops VXLAN on the management NIC' k8s-test || bad=1
 step restore-vxlan-on-worker1 0 vxlan_fault -D
-step k8s-baseline-vxlan-restored 0 make k8s-test
+step k8s-baseline-vxlan-restored 0 scenario_result vxlan-dropped repaired k8s-test
+(( bad == 0 ))
 
 step validate 0 make validate
 step report 0 make report
@@ -107,4 +90,3 @@ step report 0 make report
   printf 'vxlan-restored\t%s\n' "$(run_id_of k8s-baseline-vxlan-restored)"
 } > "$out/runs.tsv"
 printf '\nsteps: %s\nruns:  %s\n' "$out/steps.tsv" "$out/runs.tsv"
-awk -F'\t' 'NR > 1 && (($2 == "0" && $3 != 0) || ($2 == "nonzero" && $3 == 0)) { bad++ } END { print (bad ? bad : 0) " unexpected exit codes"; exit (bad ? 1 : 0) }' "$out/steps.tsv"

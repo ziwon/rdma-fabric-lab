@@ -25,6 +25,7 @@ from pathlib import Path
 
 import yaml
 
+from rfl import expect, manifest
 from run import rfl
 from run.base import Outcome, RunBase, failed, passed, write_summary
 
@@ -59,6 +60,7 @@ def check_ids(kind: str) -> tuple[str, ...]:
 class Break:
     fails: dict[str, tuple[str, ...]]
     what: str
+    may_fail: tuple[str, ...] = ()
 
     @property
     def kinds(self) -> tuple[str, ...]:
@@ -79,16 +81,24 @@ BREAKS = {
                               "the simulate step names a workload file that does not exist"),
     "rate-not-applied": Break({"star": ("config-applied", "fct-lower-bound"), "incast": ("config-applied", "fct-bounds")},
                               "the simulator gets twice the declared rate on every link"),
-    "flow-cut-short": Break({"star": ("flow-completes",)}, "the simulator stops at 10 us, before the flow can finish"),
-    "lossy-links": Break({"star": ("zero-drops",)}, "every link device drops 1% of the packets it receives (RateErrorModel)"),
-    "ecn-bottleneck": Break({"star": ("no-ecn-mark",)}, "the receiver link runs at a quarter of the declared rate"),
+    "flow-cut-short": Break({"star": ("flow-completes",)}, "the simulator stops at 10 us, before the flow can finish",
+                            may_fail=("config-applied", "fct-lower-bound", "zero-drops")),
+    "lossy-links": Break({"star": ("zero-drops",)}, "every link device drops 1% of the packets it receives (RateErrorModel)",
+                         may_fail=("config-applied",)),
+    "ecn-bottleneck": Break({"star": ("no-ecn-mark",)}, "the receiver link runs at a quarter of the declared rate",
+                            may_fail=("config-applied",)),
     "pfc-bottleneck": Break({"star": ("no-pfc-pause",)},
-                            "the receiver link runs at a quarter of the declared rate and the switch buffer is 1 MB with ECN off"),
-    "profile-changes-traffic": Break({"incast": ("same-traffic",)}, "every c-ecn case sends 1000 B more per flow"),
+                            "the receiver link runs at a quarter of the declared rate and the switch buffer is 1 MB with ECN off",
+                            may_fail=("config-applied",)),
+    "profile-changes-traffic": Break({"incast": ("same-traffic",)}, "every c-ecn case sends 1000 B more per flow",
+                                     may_fail=("flows-accounted",)),
     "flow-dropped": Break({"incast": ("flows-accounted",)}, "every case gets its last flow left out"),
-    "pfc-not-honored": Break({"incast": ("pfc-as-configured",)}, "the PFC-on profiles run with PFC off"),
-    "ecn-left-on": Break({"incast": ("ecn-as-configured",)}, "the ECN-off profiles run with ECN on"),
-    "profiles-identical": Break({"incast": ("profiles-differ",)}, "every profile runs with the settings of c-none"),
+    "pfc-not-honored": Break({"incast": ("pfc-as-configured",)}, "the PFC-on profiles run with PFC off",
+                             may_fail=("config-applied", "same-traffic", "profiles-differ")),
+    "ecn-left-on": Break({"incast": ("ecn-as-configured",)}, "the ECN-off profiles run with ECN on",
+                         may_fail=("config-applied", "same-traffic")),
+    "profiles-identical": Break({"incast": ("profiles-differ",)}, "every profile runs with the settings of c-none",
+                                may_fail=("config-applied", "same-traffic", "pfc-as-configured", "ecn-as-configured")),
 }
 
 
@@ -666,16 +676,22 @@ def run_breaks(inventories: list[Path], scenarios: list[str]) -> int:
             while (run_id := time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())) == last:
                 time.sleep(0.2)
             last = run_id
-            code = main(scenario_name, inventories, run_id, name)
-            manifest = json.loads((guest.REPO_ROOT / "results" / run_id / "c-ns3" / scenario_name / "manifest.json").read_text())
-            status = {c["id"]: c["status"] for c in manifest["checks"]}
+            directory = guest.REPO_ROOT / "results" / run_id / TRACK.name / scenario_name
+            spec = TRACK / "scenarios" / f"{scenario_name}.yaml"
             must = entry.fails[kind]
-            unbroken = [c for c in must if status.get(c) != "failed"]
-            also = sorted(c for c, s in status.items() if s == "failed" and c not in must)
-            rows.append(f"{run_id}\t{scenario_name}\t{name}\texit {code}\tmust fail: {','.join(must)}\t"
-                        f"did not fail: {','.join(unbroken) or 'none'}\talso failed: {','.join(also) or 'none'}")
-            if code != 1 or unbroken:
+            skip_after = {"image-pinned": ("container-locked-down", *SCENARIO_CHECKS[kind])}
+            try:
+                code = main(scenario_name, inventories, run_id, name)
+            except rfl.RflError as exc:
+                problems = [str(exc)]
+                code = manifest.EXIT_INVALID
+            else:
+                problems = expect.problems(directory, spec, name, must, may_fail=entry.may_fail, skip_after=skip_after)
+                if code != manifest.EXIT_CODE["failed"]:
+                    problems.append(f"runner exited {code}, expected 1")
+            rows.append(f"{run_id}\t{scenario_name}\t{name}\t{code}\t{','.join(must)}\t{'; '.join(problems) or 'none'}")
+            if problems:
                 bad.append(f"{scenario_name}/{name}")
-    print("\n".join(["run_id\tscenario\tbreak\texit\tmust fail\tdid not fail\talso failed", *rows]))
+    print("\n".join(["run_id\tscenario\tbreak\texit\tmust fail\tproblems", *rows]))
     print(f"breaks that did not fail as declared: {', '.join(bad) or 'none'}")
     return 1 if bad else 0

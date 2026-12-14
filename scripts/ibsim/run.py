@@ -20,7 +20,7 @@ from pathlib import Path
 
 import yaml
 
-from rfl import manifest
+from rfl import expect, manifest
 from run import rfl
 from run.base import Outcome, RunBase, failed, passed, write_summary
 
@@ -505,25 +505,8 @@ def main(scenario_name: str, inventories: list[Path], run_id: str | None, broken
 
 def break_problems(directory: Path) -> list[str]:
     """A missing link must change both observations, even when other topology checks fail too."""
-    problems = manifest.problems(directory)
-    if problems:
-        return problems
-    data = manifest.read(directory)
-    broken = data.get("deliberate_break") or {}
-    if not data["finished_at"] or data["status"] != "failed" or broken.get("name") != "missing-link":
-        return ["expected a finalized, failed missing-link run"]
-    checks = {c["id"]: c for c in data["checks"]}
-    for name in BREAK_CHECKS:
-        check = checks.get(name, {})
-        if check.get("status") != "failed" or check.get("failure_class") != "assertion-failed" or not check.get("evidence"):
-            problems.append(f"{name}: expected an assertion failure with evidence")
-    for name in ENVIRONMENT_CHECKS + CLOSING_CHECKS:
-        if checks.get(name, {}).get("status") != "passed":
-            problems.append(f"{name}: expected passed")
-    for name, check in checks.items():
-        if check["failure_class"] not in (None, "assertion-failed"):
-            problems.append(f"{name}: {check['failure_class']}")
-    return problems
+    spec = TRACK / "scenarios" / f"{directory.name}.yaml"
+    return expect.problems(directory, spec, "missing-link", BREAK_CHECKS, may_fail=BASELINE_CHECKS + FAULT_CHECKS)
 
 
 def run_breaks(inventories: list[Path], run_id: str | None) -> int:

@@ -48,6 +48,8 @@ cni_dirs() {
 
 layout() {
   local tmp
+  export RFL_QEMU_ONLY=1
+  lab check-forwards
   case $1 in
     stock)
       tmp=$(mktemp -d)

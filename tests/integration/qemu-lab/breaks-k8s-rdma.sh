@@ -14,7 +14,8 @@ repo=$(cd "$here/../../.." && pwd)
 out=$repo/.lab/breaks-k8s-rdma/$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$out/configs"
 cd "$repo"
-export LAB_PROFILE=lab PATH=$repo/.venv/bin:$PATH
+export LAB_PROFILE=lab PATH=$repo/.venv/bin:$PATH RFL_QEMU_ONLY=1
+"$here/lab.sh" check-forwards
 read -r -a pair <<< "$("$here/lab.sh" inventories)"
 inventories=(-i "${pair[0]}" -i "${pair[1]}")
 n=0

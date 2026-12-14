@@ -25,6 +25,10 @@ out=$repo/.lab/cleanup-check/$(date -u +%Y%m%dT%H%M%SZ)-$track
 mkdir -p "$out"
 cd "$repo"
 export PATH=$repo/.venv/bin:$PATH PYTHONPATH=$repo/scripts
+if [[ $LAB_PROFILE == lab ]]; then
+  export RFL_QEMU_ONLY=1
+  "$here/lab.sh" check-forwards
+fi
 read -r -a pair <<< "$("$here/lab.sh" inventories)"
 inventories=(-i "${pair[0]}" -i "${pair[1]}")
 n=0

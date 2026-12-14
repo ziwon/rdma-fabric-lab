@@ -10,6 +10,7 @@
 #   lab.sh kill <guest>    cut the power of one guest: SIGKILL to its QEMU, no shutdown inside
 #   lab.sh start <guest>   boot one guest of a profile that is up
 #   lab.sh inventories     print the -i arguments of the profile
+#   lab.sh check-forwards  require the merged lab or ha inventory to use the profile's SSH and API forwards
 #   lab.sh api-url         print the forwarded API address of the first control plane
 #
 # LAB_PROFILE picks profiles/<name>.tsv (default lab). guests.py documents the profile format.
@@ -358,6 +359,11 @@ case ${1:-} in
   kill) [[ $# -eq 2 ]] || die "usage: lab.sh kill <guest>"; guest_row "$2" > /dev/null; kill_guest "$2" ;;
   start) shift; cmd_start "$@" ;;
   inventories) printf '%s %s\n' "$(guests inventory-path)" "${lab#"$repo"/}/inventory.yml" ;;
+  check-forwards)
+    [[ -s $lab/inventory.yml ]] || die "missing or empty $lab/inventory.yml. Run lab-up first."
+    "$repo/.venv/bin/ansible-inventory" -i "$(inventory_path)" -i "$lab/inventory.yml" --list \
+      | guests check-forwards --listing /dev/stdin
+    ;;
   api-url) [[ -f $lab/.listing.json ]] || listing; guests api-url --listing "$lab/.listing.json" ;;
-  *) die "usage: lab.sh up|down|status|wipe|ssh <guest> [command...]|stop <guest>|kill <guest>|start <guest>|inventories|api-url" ;;
+  *) die "usage: lab.sh up|down|status|wipe|ssh <guest> [command...]|stop <guest>|kill <guest>|start <guest>|inventories|api-url|check-forwards" ;;
 esac
