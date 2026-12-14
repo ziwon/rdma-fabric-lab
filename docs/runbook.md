@@ -66,7 +66,9 @@ The sizes come from measurements.
 
 ## 5. Order of targets
 
-`tests/integration/qemu-lab/acceptance-all.sh` runs everything below from wiped guests, one profile at a time, and ends with `make validate` and `make report STRICT=1`. Run it with `LAB_ROOT=<dir with room>`. Each profile's guests live in `LAB_ROOT/<profile>`.
+`tests/integration/qemu-lab/acceptance-all.sh` runs everything below from wiped guests, one profile at a time, and ends with `make validate` and `make report STRICT=1`. Run it with `LAB_ROOT=<dir with room>`. Each profile's guests live in `LAB_ROOT/<profile>`. A failed process scan or a running guest stops the suite before it starts the next profile. If a profile fails, the suite attempts to power down its guests and keeps the step logs.
+
+For the `lab` and `ha` profiles the acceptance scripts set `RFL_QEMU_ONLY=1`. After boot and before playbooks or scenario runners, `lab.sh check-forwards` checks the merged inventory against the profile. Every SSH address and port and the first control plane's API URL must match its loopback forward. A missing or partial override stops the run. A manual VMware run can still supply its own `LAB_OVERRIDE`.
 
 ### Track A
 
@@ -90,14 +92,16 @@ make lab-down
 
 `make track-a` runs `vm-rxe-baseline`, `vm-rxe-rerun`, `k8s-baseline`, `k8s-hostnet-rdma`, `k8s-multus-net1` and `vm-rxe-reboot`, in that order, on a lab that is up. `vm-rxe-reboot` runs last because `k8s-baseline` reads the Cilium agents once, and a rebooted node's agent turns Ready up to 30 s after its boot. Each scenario has its own target too: `make rxe-test SCENARIO=<name>`, `make k8s-test`, `make k8s-hostnet-test` and `make k8s-multus-test`.
 
+Both `make addons` and `make addons-template` reject an unknown environment or a release outside that environment. With `RELEASE=<name>`, the template command still renders all releases to collect their CRDs and runs kubeconform only on the selected release.
+
 The three-control-plane profile is optional. `tests/integration/qemu-lab/acceptance-ha.sh` boots it from wiped guests, builds the cluster twice, installs the addons and runs `make k8s-ha-test LAB_PROFILE=ha`, which cuts the power of the VIP holder.
 
-Smaller scripts cover one part each. Every acceptance script starts from wiped guests, writes `NN-<step>.log` and a `steps.tsv` with the exit code each step should have under `.lab/<script name>/<UTC time>/`, and fails when any step differs.
+Each acceptance script records the expected and observed exit codes in `.lab/<script name>/<UTC time>/steps.tsv` and writes `NN-<step>.log` for each step. A failed prerequisite stops the script. For an injected RXE, Cilium, VXLAN or rsyslog fault, the step records the verdict of the manifest check. The log also shows the exit code of `make`. The script attempts the repair even when the fault produced the wrong result. The repair needs its own passing run and cannot erase an earlier failure.
 
 | Script | What it runs |
 |---|---|
-| `tests/integration/qemu-lab/acceptance.sh` | 41 steps on the two workers: `make doctor` with the host plan and an overlapping plan, `make versions SCOPE=lab`, preflight before and after bootstrap, `make rxe-up`, the three RXE scenarios, a disabled `rfl-rxe.service`, a link down and `netem loss 100%` with their repairs, cleanup of a run killed with SIGKILL beside a decoy run, `make reset-lab` refused without `CONFIRM=lab`, `make collect`, `make validate` and `make report` |
-| `tests/integration/qemu-lab/acceptance-k8s.sh` | 29 steps: RXE and the kubeadm cluster, the installed bytes against the lock, the Helm releases, `k8s-baseline`, the reruns that must change nothing, `vm-rxe-baseline` on the cluster, a deleted Cilium agent and dropped VXLAN with their repairs |
+| `tests/integration/qemu-lab/acceptance.sh` | On the two workers, `make doctor` with the host plan and an overlapping plan, `make versions SCOPE=lab`, preflight before and after bootstrap, `make rxe-up`, the three RXE scenarios, a disabled `rfl-rxe.service`, a link down and `netem loss 100%` with their repairs, cleanup of a run killed with SIGKILL beside a decoy run, `make reset-lab` refused without `CONFIRM=lab`, `make collect`, `make validate` and `make report` |
+| `tests/integration/qemu-lab/acceptance-k8s.sh` | RXE and the kubeadm cluster, the installed bytes against the lock, the Helm releases, `k8s-baseline`, the reruns that must change nothing, `vm-rxe-baseline` on the cluster, a deleted Cilium agent and dropped VXLAN with their repairs |
 | `tests/integration/qemu-lab/breaks-k8s-rdma.sh [break...]` | On a running lab with the addons and the RDMA test image: each break of `k8s-hostnet-rdma` and `k8s-multus-net1`, the run that must fail its named checks, the repair, and the run that must pass. It writes `pairs.tsv` with both run ids. A full series takes more than 30 minutes, because several breaks reboot a worker |
 | `tests/integration/qemu-lab/acceptance-netbox.sh` | NetBox from a wiped guest: the guest playbook twice, a difference before the first sync, `cel1-netbox`, no difference and the topology drawing unchanged after it and after a power cycle of the guest |
 | `tests/integration/qemu-lab/breaks-cel1-netbox.sh [break...]` | On a NetBox guest that `make netbox-guest` prepared: each break of `cel1-netbox`, its run that must fail its named checks, the repair, and the run that must pass |
@@ -128,6 +132,8 @@ make track-c CLEAN=1                               # prepare the guest, build rf
 make track-c-breaks                                # every declared break must fail its checks
 make lab-down LAB_PROFILE=ns3
 ```
+
+For `make track-c-breaks` each run must finish with the named break and evidence for every expected assertion failure. The break table in `scripts/ns3/run.py` lists the other assertions that can fail as a consequence. A missing result, an unexpected failure or a failed command fails the target.
 
 `make track-c-smoke` runs `c-01-example` and `c-02-single-flow`, the pinned SimAI example and the single-flow baseline. `make track-c-matrix` runs the incast scenarios `c-03` to `c-06`: four congestion profiles on the same incast traffic, and the optional kmin sensitivity run. `make track-c` is the two under one run id.
 
@@ -191,6 +197,10 @@ The status comes from the checks alone: failed, then blocked, then not_run, then
 `deliberate_break` is null for an ordinary run. A run that breaks something on purpose names the break and what it does, so its failed status is the expected outcome. Track B and Track C runners set it for their breaks. A script that breaks the environment before it calls a runner sets `RFL_BREAK=<name>` and `RFL_BREAK_WHAT=<text>`, as `acceptance-cel1.sh` does. Manifests of `schema_version` 1 predate the field. For them the report reads the input parameter Track B and Track C used, `break_link` and `deliberate_break`.
 
 `make report` answers whether the MVP holds on the results of this machine. For each scenario it shows the latest finished run that is not a deliberate break, grouped by result kind, with required and optional scenarios counted apart. Each row also counts the older runs, the break runs and the unfinished runs it left out. The last lines give `required (MVP): <n> of <m> scenarios passed` and the optional count. `make report STRICT=1` exits 1 unless every required scenario passed, and both forms exit 4 when a run directory is invalid. `make report RUN=<run-id>` narrows it to one run.
+
+A row marked `stale` means the latest finished run used different scenario declarations, including the check list, descriptions, result kind or security settings. YAML formatting alone does not affect this comparison. Rerun the scenario to satisfy strict reporting. `make validate` still checks historical records against their own contract.
+
+To report only selected scenarios, run `PYTHONPATH=scripts .venv/bin/python -m rfl report --strict --specs tracks/a-soft-roce/scenarios/k8s-baseline.yaml`. With `--run-id`, a selected scenario missing from that run appears as `never ran`. Unselected results do not affect this report.
 
 When you specify `RUN=<run-id>`, both `validate` and `report` require a manifest for that run. A missing run or an empty run directory makes the `rfl` command exit 4, even without `--strict`.
 

@@ -362,7 +362,7 @@ The series ran in `.lab/breaks-cel1-rails/20261118T020501Z` on the cluster of th
 
 ## 15. NetBox
 
-`docs/adr/0008-netbox-from-the-site-model.md` exports the site model to a NetBox that runs only inside the guest of the harness profile `netbox`. The model stays the source. The sync owns the objects with the tag `rfl-site-model` and leaves every other object alone.
+`docs/adr/0008-netbox-from-the-site-model.md` exports the site model to a NetBox that runs only inside the guest of the harness profile `netbox`. The model stays the source. The sync owns the objects with the tag `rfl-site-model` and leaves every other object alone. It sets that tag when creating an object and omits the tag list from updates, preserving tags that operators add.
 
 | Target | Action | Host access |
 |---|---|---|
